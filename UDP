@@ -1,0 +1,190 @@
+import java.net.*;              // For networking classes like DatagramSocket and DatagramPacket
+import java.io.*;               // For file handling
+import java.util.*;             // For user input and config
+
+public class UDPClient {
+    public static void main(String[] args) throws Exception {
+        // Load configuration from properties file
+        Properties config = new Properties();
+        config.load(new FileInputStream("ProjUDP/server_config.properties"));
+
+        // Read port number from config
+        int port = Integer.parseInt(config.getProperty("port"));
+
+        // Create UDP socket for sending and receiving packets
+        DatagramSocket socket = new DatagramSocket();
+
+        // Get server address (localhost)
+        InetAddress address = InetAddress.getByName("localhost");
+
+        // Scanner for reading user input
+        Scanner scanner = new Scanner(System.in);
+
+        // Buffer to receive data from server
+        byte[] buffer = new byte[1024];
+
+        // Loop to show menu and handle multiple operations
+        while (true) {
+            System.out.println("Choose: 1.GET 2.PUT 3.CD 4.QUIT");
+            int choice = scanner.nextInt();
+            scanner.nextLine(); // Consume newline
+
+            // Determine command string based on user choice
+            String command = choice == 1 ? "GET" :
+                    choice == 2 ? "PUT" :
+                            choice == 3 ? "CD" : "QUIT";
+
+            // Send command to server
+            send(command, socket, address, port);
+
+            // If user chose QUIT, exit loop
+            if (command.equals("QUIT")) break;
+
+            // Handle CD command
+            if (command.equals("CD")) {
+                // Receive folder options from server
+                DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                socket.receive(packet);
+                System.out.println(new String(packet.getData(), 0, packet.getLength()));
+
+                // Ask user to choose folder
+                System.out.print("Enter folder name: ");
+                String folder = scanner.nextLine();
+
+                // Send folder choice to server
+                send(folder, socket, address, port);
+
+                // Receive confirmation from server
+                socket.receive(packet);
+                System.out.println(new String(packet.getData(), 0, packet.getLength()));
+            }
+
+            // Handle GET command
+            if (command.equals("GET")) {
+                // Receive list of files
+                while (true) {
+                    DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                    socket.receive(packet);
+                    String line = new String(packet.getData(), 0, packet.getLength());
+                    if (line.equals("END")) break;
+                    System.out.println("- " + line);
+                }
+
+                // Ask user to select a file
+                System.out.print("Select file: ");
+                String file = scanner.nextLine();
+
+                // Send selected file name to server
+                send(file, socket, address, port);
+
+                // Receive file content line by line
+                while (true) {
+                    DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                    socket.receive(packet);
+                    String line = new String(packet.getData(), 0, packet.getLength());
+                    if (line.equals("END")) break;
+                    System.out.println(line);
+                }
+            }
+
+            // Handle PUT command
+            if (command.equals("PUT")) {
+                System.out.println("PUT selected. Choose an option:");
+                System.out.println("1 → Upload an existing file");
+                System.out.println("2 → Create and upload a junk file");
+
+                int opt = -1;
+                while (true) {
+                    System.out.print("Enter 1 or 2: ");
+                    String input = scanner.nextLine().trim();
+                    if (input.equals("1") || input.equals("2")) {
+                        opt = Integer.parseInt(input);
+                        break;
+                    } else {
+                        System.out.println("❌ Invalid input. Please enter 1 or 2.");
+                    }
+                }
+
+                File sendFile;
+
+                if (opt == 1) {
+                    System.out.print("Enter full path to the file: ");
+                    sendFile = new File(scanner.nextLine().trim());
+
+                    if (!sendFile.exists()) {
+                        System.out.println("❌ File not found: " + sendFile.getAbsolutePath());
+                        return;
+                    }
+
+                    System.out.println("✅ File '" + sendFile.getName() + "' found. Preparing to upload...");
+                } else {
+                    System.out.print("Enter junk file size (e.g. 100KB or 1MB): ");
+                    String size = scanner.nextLine().toUpperCase().trim();
+
+                    int bytes = 0;
+                    try {
+                        if (size.endsWith("KB")) {
+                            bytes = Integer.parseInt(size.replace("KB", "").trim()) * 1024;
+                        } else if (size.endsWith("MB")) {
+                            bytes = Integer.parseInt(size.replace("MB", "").trim()) * 1024 * 1024;
+                        } else {
+                            System.out.println("❌ Invalid size format. Use KB or MB.");
+                            return;
+                        }
+                    } catch (NumberFormatException e) {
+                        System.out.println("❌ Invalid number format. Please enter a valid size like 100KB or 1MB.");
+                        return;
+                    }
+
+                    int counter = 0;
+                    do {
+                        String filename = (counter == 0) ? "junkfile.txt" : "junkfile" + counter + ".txt";
+                        sendFile = new File(filename);
+                        counter++;
+                    } while (sendFile.exists());
+
+                    FileWriter fw = new FileWriter(sendFile);
+                    for (int i = 0; i < bytes; i++) fw.write('A');
+                    fw.close();
+
+                    System.out.println("✅ Junk file '" + sendFile.getName() + "' created successfully at " + sendFile.getAbsolutePath());
+                }
+
+                // Send file name to server
+                send(sendFile.getName(), socket, address, port);
+
+                // Send file content in 4KB chunks
+                FileInputStream fis = new FileInputStream(sendFile);
+                byte[] buffer1 = new byte[4096];
+                int bytesRead;
+                while ((bytesRead = fis.read(buffer1)) != -1) {
+                    String chunk = new String(buffer1, 0, bytesRead);
+                    send(chunk, socket, address, port);
+                }
+                fis.close();
+
+                // Signal end of file
+                send("END", socket, address, port);
+
+                System.out.println("✅ File '" + sendFile.getName() + "' uploaded successfully to server.");
+            }
+
+
+        }
+
+        // Close UDP socket after session ends
+        socket.close();
+    }
+
+    // Method to send a message to the server using UDP
+    public static void send(String msg, DatagramSocket socket, InetAddress addr, int port) throws IOException {
+        // Convert the message string into a byte array
+        byte[] data = msg.getBytes();
+
+        // Create a UDP packet with the data, destination address, and port
+        DatagramPacket packet = new DatagramPacket(data, data.length, addr, port);
+
+        // Send the packet through the UDP socket
+        socket.send(packet);
+    }
+}
